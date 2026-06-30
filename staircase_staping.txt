@@ -1,0 +1,597 @@
+# import cv2
+# from ultralytics import YOLO
+# import torch
+# import logging
+# from logging.handlers import TimedRotatingFileHandler
+# import datetime
+# import snap7
+# from snap7.util import set_bool
+# from threading import Thread, Lock
+# from queue import Queue
+# import time
+# import numpy as np
+#
+# # Setup the logger
+# l1 = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+# logger = logging.getLogger("Rotating Log")
+# logger.setLevel(logging.INFO)
+# handler = TimedRotatingFileHandler(f"D:/data/multi_camera/human_detection_logs_{l1}.log", when="m", interval=60)
+# handler.setFormatter(logging.Formatter('%(asctime)s - %(message)s'))
+# logger.addHandler(handler)
+#
+# # Load YOLO models
+# yolo_model = YOLO("D:/Huma_detection/yolov8n.pt", task='detect')
+# custom_model = YOLO("D:/model_new16_dec/23_dec/best.pt", task='detect')
+#
+# # PLC setup
+# plc = snap7.client.Client()
+# plc.connect('192.168.0.30', rack=0, slot=2)
+# logger.info(f"PLC connected: {plc.get_connected()}")
+# plc_lock = Lock()
+#
+# # Camera settings
+# camera_db_settings = [
+#     ("rtsp://admin:Coke@2024@192.168.1.102:554/Streaming/Channels/101/", 125, 1, "Camera 102", (320, 210, 1020, 450)),
+#     ("rtsp://admin:Coke@2024@192.168.1.109:554/Streaming/Channels/101/", 125, 4, "Camera 109", (150, 230, 480, 450)),
+#     ("rtsp://admin:Coke@2024@192.168.1.108:554/Streaming/Channels/101/", 125, 6, "Camera 108", (250, 0, 1000, 900)),
+#     ("rtsp://admin:Coke@2024@192.168.1.103:554/Streaming/Channels/101/", 125, 2, "Camera 103", None),
+#     # ("rtsp://admin:Coke@2024@192.168.1.101:554/Streaming/Channels/101/", 125, 0, "Camera 101", None),
+#     # ("rtsp://admin:Coke@2024@192.168.1.107:554/Streaming/Channels/101/", 125, 3, "Camera 107", (0, 0, 1400, 500)),
+#     # ("rtsp://admin:Coke@2024@192.168.1.106:554/Streaming/Channels/101/", 125, 5, "Camera 106", (100, 0, 1100, 350))
+# ]
+#
+# # Threaded frame capture
+# class ThreadedVideoStream:
+#     def __init__(self, src):
+#         self.stream = cv2.VideoCapture(f"{src}?rtsp_transport=udp", cv2.CAP_FFMPEG)
+#         self.stream.set(cv2.CAP_PROP_BUFFERSIZE, 0)
+#         self.stopped = False
+#         self.frame = None
+#         self.lock = Lock()
+#         self.thread = Thread(target=self.update, daemon=True)
+#         self.thread.start()
+#
+#     def update(self):
+#         while not self.stopped:
+#             if self.stream.grab():
+#                 ret, frame = self.stream.retrieve()
+#                 if ret:
+#                     with self.lock:
+#                         self.frame = frame
+#
+#     def read(self):
+#         with self.lock:
+#             return self.frame
+#
+#     def stop(self):
+#         self.stopped = True
+#         self.thread.join()
+#         self.stream.release()
+#
+# # Main loop
+# def main():
+#     streams = []
+#     for rtsp_url, _, _, _, _ in camera_db_settings:
+#         stream = ThreadedVideoStream(rtsp_url)
+#         streams.append(stream)
+#
+#     try:
+#         while True:
+#             frames = []
+#             for stream in streams:
+#                 frame = stream.read()
+#                 if frame is not None:
+#                     frames.append(cv2.resize(frame, (480, 360)))  # Resize for uniform grid display
+#
+#             if frames:
+#                 display_in_grid(frames)
+#
+#             if cv2.waitKey(1) & 0xFF == ord('q'):
+#                 break
+#
+#     finally:
+#         for stream in streams:
+#             stream.stop()
+#         cv2.destroyAllWindows()
+#
+# def display_in_grid(frames, grid_size=None):
+#     if grid_size is None:
+#         grid_size = calculate_grid_size(len(frames))
+#
+#     rows, cols = grid_size
+#     frame_height, frame_width = frames[0].shape[:2]
+#     grid_frame = np.zeros((frame_height * rows, frame_width * cols, 3), dtype=np.uint8)
+#
+#     idx = 0
+#     for row in range(rows):
+#         for col in range(cols):
+#             if idx < len(frames):
+#                 start_y = row * frame_height
+#                 start_x = col * frame_width
+#                 grid_frame[start_y:start_y + frame_height, start_x:start_x + frame_width] = frames[idx]
+#                 idx += 1
+#
+#     cv2.imshow("Camera Feed", grid_frame)
+#
+# def calculate_grid_size(num_cameras):
+#     rows = int(np.ceil(np.sqrt(num_cameras)))
+#     cols = int(np.ceil(num_cameras / rows))
+#     return rows, cols
+#
+# if __name__ == "__main__":
+#     main()
+# # # import cv2
+# # # from ultralytics import YOLO
+# # # import logging
+# # # from logging.handlers import TimedRotatingFileHandler
+# # # import datetime
+# # # import snap7
+# # # from snap7.util import set_bool
+# # # from threading import Thread, Lock
+# # # import numpy as np
+# # # import time
+# # #
+# # # # Setup the logger
+# # # l1 = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+# # # logger = logging.getLogger("Rotating Log")
+# # # logger.setLevel(logging.INFO)
+# # # handler = TimedRotatingFileHandler(f"D:/data/multi_camera/human_detection_logs_{l1}.log", when="m", interval=60)
+# # # handler.setFormatter(logging.Formatter('%(asctime)s - %(message)s'))
+# # # logger.addHandler(handler)
+# # #
+# # # # Load YOLO model
+# # # yolo_model = YOLO("D:/Huma_detection/yolov8n.pt", task='detect')
+# # #
+# # # # PLC setup
+# # # plc = snap7.client.Client()
+# # # plc.connect('192.168.0.30', rack=0, slot=2)
+# # # logger.info(f"PLC connected: {plc.get_connected()}")
+# # # plc_lock = Lock()
+# # #
+# # # # Camera settings
+# # # camera_db_settings = [
+# # #     ("rtsp://admin:Coke@2024@192.168.1.102:554/Streaming/Channels/101/", 125, 1, "Camera 102", (320, 210, 1020, 450)),
+# # #     ("rtsp://admin:Coke@2024@192.168.1.109:554/Streaming/Channels/101/", 125, 4, "Camera 109", (150, 230, 480, 450)),
+# # #     ("rtsp://admin:Coke@2024@192.168.1.108:554/Streaming/Channels/101/", 125, 6, "Camera 108", (250, 0, 1000, 900)),
+# # #     ("rtsp://admin:Coke@2024@192.168.1.103:554/Streaming/Channels/101/", 125, 2, "Camera 103", None),
+# # #     ("rtsp://admin:Coke@2024@192.168.1.101:554/Streaming/Channels/101/", 125, 0, "Camera 101", None),
+# # #     ("rtsp://admin:Coke@2024@192.168.1.107:554/Streaming/Channels/101/", 125, 3, "Camera 107", (0, 0, 1400, 500)),
+# # #     ("rtsp://admin:Coke@2024@192.168.1.106:554/Streaming/Channels/101/", 125, 5, "Camera 106", (100, 0, 1100, 350))
+# # # ]
+# # #
+# # # # Threaded frame capture
+# # # class ThreadedVideoStream:
+# # #     def __init__(self, src):
+# # #         self.stream = cv2.VideoCapture(f"{src}?rtsp_transport=udp", cv2.CAP_FFMPEG)
+# # #         self.stream.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+# # #         self.stopped = False
+# # #         self.frame = None
+# # #         self.lock = Lock()
+# # #         self.thread = Thread(target=self.update, daemon=True)
+# # #         self.thread.start()
+# # #
+# # #     def update(self):
+# # #         while not self.stopped:
+# # #             if self.stream.grab():
+# # #                 ret, frame = self.stream.retrieve()
+# # #                 if ret:
+# # #                     with self.lock:
+# # #                         self.frame = frame
+# # #
+# # #     def read(self):
+# # #         with self.lock:
+# # #             return self.frame
+# # #
+# # #     def stop(self):
+# # #         self.stopped = True
+# # #         self.thread.join()
+# # #         self.stream.release()
+# # #
+# # # # Process each frame and detect persons
+# # # def process_frame(frame, db_number, detection_bit, crop_area, model, camera_name):
+# # #     if crop_area:
+# # #         x, y, w, h = crop_area
+# # #         frame = frame[y:y + h, x:x + w]
+# # #
+# # #     results = model(frame, imgsz=320, conf=0.3, iou=0.4, stream=False)
+# # #     person_detected = False
+# # #
+# # #     for result in results:
+# # #         for box in result.boxes:
+# # #             cls = int(box.cls[0])
+# # #             if cls == 0:  # Class 0 corresponds to "person"
+# # #                 person_detected = True
+# # #                 v = box.xyxy[0].cpu().numpy()
+# # #                 x1, y1, x2, y2 = map(int, v)
+# # #                 frame = cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+# # #                 frame = cv2.putText(frame, "Person", (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+# # #
+# # #     with plc_lock:
+# # #         db_data = plc.db_read(db_number, 0, 1)
+# # #         set_bool(db_data, 0, detection_bit, person_detected)
+# # #         plc.db_write(db_number, 0, db_data)
+# # #         logger.info(f"{camera_name}: Person detected={person_detected}. Signal sent to PLC.")
+# # #
+# # #     return frame
+# # #
+# # # # Display frames in a grid
+# # # def display_in_grid(frames):
+# # #     rows, cols = calculate_grid_size(len(frames))
+# # #     frame_height, frame_width = frames[0].shape[:2]
+# # #     grid_frame = np.zeros((frame_height * rows, frame_width * cols, 3), dtype=np.uint8)
+# # #
+# # #     idx = 0
+# # #     for row in range(rows):
+# # #         for col in range(cols):
+# # #             if idx < len(frames):
+# # #                 start_y = row * frame_height
+# # #                 start_x = col * frame_width
+# # #                 grid_frame[start_y:start_y + frame_height, start_x:start_x + frame_width] = frames[idx]
+# # #                 idx += 1
+# # #
+# # #     cv2.imshow("Camera Feed", grid_frame)
+# # #
+# # # # Calculate grid size based on the number of cameras
+# # # def calculate_grid_size(num_cameras):
+# # #     rows = int(np.ceil(np.sqrt(num_cameras)))
+# # #     cols = int(np.ceil(num_cameras / rows))
+# # #     return rows, cols
+# # #
+# # # # Main function
+# # # def main():
+# # #     streams = []
+# # #     for rtsp_url, db_number, detection_bit, camera_name, crop_area in camera_db_settings:
+# # #         stream = ThreadedVideoStream(rtsp_url)
+# # #         streams.append((stream, db_number, detection_bit, crop_area, camera_name))
+# # #
+# # #     try:
+# # #         while True:
+# # #             frames = []
+# # #
+# # #             for stream, db_number, detection_bit, crop_area, camera_name in streams:
+# # #                 frame = stream.read()
+# # #                 if frame is not None:
+# # #                     processed_frame = process_frame(frame, db_number, detection_bit, crop_area, yolo_model, camera_name)
+# # #                     frames.append(cv2.resize(processed_frame, (480, 360)))
+# # #
+# # #             if frames:
+# # #                 display_in_grid(frames)
+# # #
+# # #             if cv2.waitKey(1) & 0xFF == ord('q'):
+# # #                 break
+# # #
+# # #     finally:
+# # #         for stream, _, _, _, _ in streams:
+# # #             stream.stop()
+# # #         plc.disconnect()
+# # #         cv2.destroyAllWindows()
+# # #
+# # # if __name__ == "__main__":
+# # #     main()
+# # import cv2
+# # from ultralytics import YOLO
+# # import torch
+# # import logging
+# # from logging.handlers import TimedRotatingFileHandler
+# # import datetime
+# # import snap7
+# # from snap7.util import set_bool
+# # from threading import Thread, Lock
+# # import numpy as np
+# # from queue import Queue
+# #
+# # # Setup the logger
+# # timestamp = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+# # logger = logging.getLogger("Rotating Log")
+# # logger.setLevel(logging.INFO)
+# # handler = TimedRotatingFileHandler(f"human_detection_logs_{timestamp}.log", when="m", interval=60)
+# # handler.setFormatter(logging.Formatter('%(asctime)s - %(message)s'))
+# # logger.addHandler(handler)
+# #
+# # # YOLO models
+# # yolo_model = YOLO("yolov8n.pt", task='detect')
+# # custom_model = YOLO("best.pt", task='detect')
+# #
+# # # PLC Setup
+# # plc = snap7.client.Client()
+# # plc_ip = '192.168.0.30'
+# # plc.connect(plc_ip, rack=0, slot=2)
+# # logger.info(f"PLC connected: {plc.get_connected()}")
+# # plc_lock = Lock()
+# #
+# # # Camera configurations
+# # camera_db_settings = [
+# #     # RTSP URL, PLC DB Number, Detection Bit, Camera Name, Crop Area
+# #     ("rtsp://192.168.1.102:554/Streaming/Channels/101", 125, 1, "Camera 102", (320, 210, 1020, 450)),
+# #     # Add other cameras here...
+# # ]
+# #
+# # # Frame processing queue
+# # frame_queue = Queue(maxsize=10)
+# #
+# # # Threaded video stream class
+# # class ThreadedVideoStream:
+# #     def __init__(self, src):
+# #         self.stream = cv2.VideoCapture(f"{src}?rtsp_transport=udp", cv2.CAP_FFMPEG)
+# #         self.stopped = False
+# #         self.frame = None
+# #         self.lock = Lock()
+# #         self.thread = Thread(target=self.update, daemon=True)
+# #         self.thread.start()
+# #
+# #     def update(self):
+# #         while not self.stopped:
+# #             if self.stream.grab():
+# #                 ret, frame = self.stream.retrieve()
+# #                 if ret:
+# #                     with self.lock:
+# #                         self.frame = frame
+# #
+# #     def read(self):
+# #         with self.lock:
+# #             return self.frame
+# #
+# #     def stop(self):
+# #         self.stopped = True
+# #         self.thread.join()
+# #         self.stream.release()
+# #
+# # # Frame processing function
+# # def process_frame_worker():
+# #     while True:
+# #         item = frame_queue.get()
+# #         if item is None:
+# #             break
+# #
+# #         frame, db_number, detection_bit, camera_name, crop_area, model = item
+# #         if crop_area:
+# #             x, y, w, h = crop_area
+# #             frame = frame[y:y + h, x:x + w]
+# #
+# #         results = model(frame, imgsz=480, conf=0.4, iou=0.4, half=True)
+# #         human_detected = any(box.cls[0] in [0, 1, 2] for result in results for box in result.boxes)
+# #
+# #         with plc_lock:
+# #             db_data = plc.db_read(db_number, 0, 1)
+# #             set_bool(db_data, 0, detection_bit, human_detected)
+# #             plc.db_write(db_number, 0, db_data)
+# #
+# #         frame_queue.task_done()
+# #
+# # # Main capture loop
+# # def run_async_capture():
+# #     streams = []
+# #     for rtsp_url, db_number, detection_bit, camera_name, crop_area in camera_db_settings:
+# #         model = custom_model if camera_name in ["Camera 106", "Camera 107"] else yolo_model
+# #         stream = ThreadedVideoStream(rtsp_url)
+# #         streams.append((stream, db_number, detection_bit, camera_name, crop_area, model))
+# #
+# #     processor_thread = Thread(target=process_frame_worker, daemon=True)
+# #     processor_thread.start()
+# #
+# #     try:
+# #         while True:
+# #             for stream, db_number, detection_bit, camera_name, crop_area, model in streams:
+# #                 frame = stream.read()
+# #                 if frame is not None and not frame_queue.full():
+# #                     frame_queue.put((frame, db_number, detection_bit, camera_name, crop_area, model))
+# #
+# #             if cv2.waitKey(1) & 0xFF == ord('q'):
+# #                 break
+# #     finally:
+# #         for stream, _, _, _, _, _ in streams:
+# #             stream.stop()
+# #         frame_queue.put(None)
+# #         processor_thread.join()
+# #         cv2.destroyAllWindows()
+# #
+# # # Entry point
+# # if __name__ == "__main__":
+# #     try:
+# #         run_async_capture()
+# #     except KeyboardInterrupt:
+# #         logger.info("Program interrupted.")
+# #     finally:
+# #         plc.disconnect()
+
+
+import cv2
+from ultralytics import YOLO
+import torch
+import logging
+from logging.handlers import TimedRotatingFileHandler
+import datetime
+import snap7
+from snap7.util import set_bool
+from threading import Thread, Lock
+import numpy as np
+
+# Setup the logger
+l1 = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+logger = logging.getLogger("Rotating Log")
+logger.setLevel(logging.INFO)
+handler = TimedRotatingFileHandler(f"D:/data/multi_camera/human_detection_logs_{l1}.log", when="m", interval=60)
+handler.setFormatter(logging.Formatter('%(asctime)s - %(message)s'))
+logger.addHandler(handler)
+
+# Load YOLO models
+yolo_model = YOLO("D:/Huma_detection/yolov8n.pt", task='detect')
+custom_model = YOLO("D:/model_new16_dec/23_dec/best.pt", task='detect')
+
+# PLC setup
+plc = snap7.client.Client()
+plc.connect('192.168.0.30', rack=0, slot=2)
+logger.info(f"PLC connected: {plc.get_connected()}")
+plc_lock = Lock()
+
+# Camera settings
+camera_db_settings = [
+    ("rtsp://admin:Coke@2024@192.168.1.102:554/Streaming/Channels/101/", 125, 1, "Camera 102", (400, 220, 420, 1500)),
+    ("rtsp://admin:Coke@2024@192.168.1.109:554/Streaming/Channels/101/", 125, 4, "Camera 109", (170, 220, 410, 620)),
+    ("rtsp://admin:Coke@2024@192.168.1.108:554/Streaming/Channels/101/", 125, 6, "Camera 108", (250, 0, 450, 900)),
+    ("rtsp://admin:Coke@2024@192.168.1.103:554/Streaming/Channels/101/", 125, 2, "Camera 103",  (150, 250, 1100, 1700)),
+    ("rtsp://admin:Coke@2024@192.168.1.110:554/Streaming/Channels/101/", 125, 0, "Camera 110", None)
+    # ("rtsp://admin:Coke@2024@192.168.1.107:554/Streaming/Channels/101/", 125, 3, "Camera 107", (0, 0, 1400, 500)),
+    # ("rtsp://admin:Coke@2024@192.168.1.106:554/Streaming/Channels/101/", 125, 5, "Camera 106", (100, 0, 1100, 350))
+]
+#
+# # Threaded frame capture
+class ThreadedVideoStream:
+    def __init__(self, src):
+        self.stream = cv2.VideoCapture(f"{src}?rtsp_transport=udp", cv2.CAP_FFMPEG)
+        self.stream.set(cv2.CAP_PROP_BUFFERSIZE, 0)
+        self.stream.set(cv2.CAP_PROP_FPS, 30)  # Set FPS to avoid lag
+        self.stream.set(cv2.CAP_PROP_FRAME_WIDTH, 240)  # Lower resolution for optimization
+        self.stream.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
+        self.stopped = False
+        self.frame = None
+        self.lock = Lock()
+        self.thread = Thread(target=self.update, daemon=True)
+        self.thread.start()
+
+    def update(self):
+        while not self.stopped:
+            if self.stream.grab():
+                ret, frame = self.stream.retrieve()
+                if ret:
+                    with self.lock:
+                        self.frame = frame
+
+    def read(self):
+        with self.lock:
+            return self.frame
+
+    def stop(self):
+        self.stopped = True
+        self.thread.join()
+        self.stream.release()
+#
+# class ThreadedVideoStream:
+#     def __init__(self, src):
+#         self.stream = cv2.VideoCapture(f"{src}?rtsp_transport=udp", cv2.CAP_FFMPEG)
+#         self.stream.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+#         self.stream.set(cv2.CAP_PROP_FPS, 30)  # FPS को optimize
+#         self.stream.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
+#         self.stream.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
+#         self.stopped = False
+#         self.frame = None
+#         self.lock = Lock()
+#         self.thread = Thread(target=self.update, daemon=True)
+#         self.thread.start()
+#
+#     def update(self):
+#         while not self.stopped:
+#             ret, frame = self.stream.read()
+#             if ret:
+#                 with self.lock:
+#                     self.frame = frame.copy()
+#
+#     def read(self):
+#         with self.lock:
+#             return self.frame.copy() if self.frame is not None else None  # NULL frame issue fix
+#
+#     def stop(self):
+#         self.stopped = True
+#         self.thread.join()
+#         self.stream.release()
+
+
+# Process individual frames
+def process_frame(frame, db_number, detection_bit, camera_name, crop_area, model):
+    logger.debug(f"Processing frame from {camera_name}...")
+
+    # Apply cropping if crop_area is provided
+    if crop_area:
+        x, y, w, h = crop_area
+        frame = frame[y:y + h, x:x + w]
+
+    # Run YOLO model for detection
+    results = model(frame, imgsz=448, conf=0.40, iou=0.60, stream=True,half=True, device='cuda')
+
+    human_detected = False
+
+    for result in results:
+        for box in result.boxes.to().cpu():
+            v = box.xyxy[0].type(torch.int64)
+            x1, y1, x2, y2 = v[0].item(), v[1].item(), v[2].item(), v[3].item()
+            cls = int(box.cls[0])
+
+            if cls in [0]:
+                frame = cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                human_detected = True
+
+    # Write detection status to PLC
+    with plc_lock:
+        db_data = plc.db_read(db_number, 0, 1)
+        set_bool(db_data, 0, detection_bit, human_detected)
+        plc.db_write(db_number, 0, db_data)
+        logger.info(f"Detection status for {camera_name}: {human_detected}")
+
+    return frame
+
+
+def display_in_grid(frames, grid_size=(4,3)):
+    if grid_size is None:
+        grid_size = calculate_grid_size(len(frames))
+
+    rows, cols = grid_size
+    uniform_width = 320
+    uniform_height = 360
+
+    frame_height = uniform_height
+    frame_width = uniform_width
+
+    # Create a blank grid frame
+    grid_frame = np.zeros((frame_height * rows, frame_width * cols, 3), dtype=np.uint8)
+
+    idx = 0
+    for row in range(rows):
+        for col in range(cols):
+            if idx < len(frames):
+                # Resize frame to uniform dimensions
+                frame_to_insert = cv2.resize(frames[idx], (frame_width, frame_height))
+                start_y = row * frame_height
+                start_x = col * frame_width
+                grid_frame[start_y:start_y + frame_height, start_x:start_x + frame_width] = frame_to_insert
+                idx += 1
+
+    cv2.imshow("Camera Feed 4", grid_frame)
+
+
+def calculate_grid_size(num_cameras):
+    rows = int(np.ceil(np.sqrt(num_cameras)))
+    cols = int(np.ceil(num_cameras / rows))
+    return rows, cols
+
+# Main loop
+def main():
+    streams = []
+    for rtsp_url, db_number, detection_bit, camera_name, crop_area in camera_db_settings:
+        model =  yolo_model
+        stream = ThreadedVideoStream(rtsp_url)
+        streams.append((stream, db_number, detection_bit, camera_name, crop_area, model))
+
+    try:
+        while True:
+            frames = []
+            for stream, db_number, detection_bit, camera_name, crop_area, model in streams:
+                frame = stream.read()
+                if frame is not None:
+                    processed_frame = process_frame(frame, db_number, detection_bit, camera_name, crop_area, model)
+                    frames.append(processed_frame)
+                else:
+                    logger.warning(f"No frame received from {camera_name}.")
+
+            if frames:
+                display_in_grid(frames)
+
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+
+    finally:
+        for stream, _, _, _, _, _ in streams:
+            stream.stop()
+        cv2.destroyAllWindows()
+
+if __name__ == "__main__":
+    main()

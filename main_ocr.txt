@@ -1,0 +1,1291 @@
+# # # # import cv2
+# # # # import torch
+# # # # import os
+# # # # import time
+# # # # import threading
+# # # # import snap7
+# # # # from snap7.util import set_int
+# # # # from paddleocr import PaddleOCR
+# # # # from ultralytics import YOLO
+# # # # import numpy as np
+# # # #
+# # # # # Initialize PaddleOCR and YOLO model
+# # # # ocr = PaddleOCR(use_angle_cls=True, lang='en')
+# # # # model = YOLO("C:/Users/User/Desktop/ocr/ocr_new.pt")  # Update with your trained model path
+# # # #
+# # # # # PLC Setup
+# # # # plc = snap7.client.Client()
+# # # # plc.connect('192.168.0.30', rack=0, slot=2)
+# # # # if plc.get_connected():
+# # # #     print("PLC True")
+# # # # else:
+# # # #     print("PLC False")
+# # # # db_number = 125  # Data block number
+# # # # byte_address = 2  # Start address for DBW2
+# # # #
+# # # # # RTSP Camera Stream
+# # # # rtsp_url = "rtsp://admin:Coke@2024@192.168.1.105:554/Streaming/Channels/101/"
+# # # #
+# # # # # Define class names
+# # # # class_names = {0: 'ocr'}
+# # # #
+# # # # # Detection Parameters
+# # # # center_x, center_y = 242, 152  # Detection center coordinates
+# # # # tolerance = 80  # Tolerance range for bounding box proximity
+# # # # current_detected_number = None  # Track last detected number
+# # # #
+# # # # # Create a directory to save cropped OCR images
+# # # # output_dir = "detected_ocr"
+# # # # os.makedirs(output_dir, exist_ok=True)
+# # # #
+# # # # def check_plc_connection():
+# # # #     """Reconnects to PLC if disconnected."""
+# # # #     if not plc.get_connected():
+# # # #         print("Reconnecting to PLC...")
+# # # #         plc.connect('192.168.0.30', rack=0, slot=2)
+# # # #
+# # # # # def write_to_plc(number):
+# # # # #     """Writes detected number to PLC only if it changes and is a 3-digit number."""
+# # # # #     global current_detected_number
+# # # # #     if number != current_detected_number and len(str(number)) == 3:  # Ensure it's a 3-digit number
+# # # # #         try:
+# # # # #             db_data = bytearray(2)
+# # # # #             set_int(db_data, 0, int(number))
+# # # # #             plc.db_write(db_number, byte_address, db_data)
+# # # # #             current_detected_number = number
+# # # # #             print(f"✅ Number {number} sent to PLC.")
+# # # # #         except Exception as e:
+# # # # #             print(f"❌ Error sending number to PLC: {e}")
+# # # #
+# # # # last_detected_time = {}
+# # # #
+# # # # def write_to_plc(number):
+# # # #     global current_detected_number, last_detected_time
+# # # #     current_time = time.time()
+# # # #
+# # # #     # if number in last_detected_time and (current_time - last_detected_time[number]) < 120:
+# # # #     #     print(f"⏳ Number {number} already sent, skipping (wait for 5 min).")
+# # # #     #     return
+# # # #
+# # # #     if number != current_detected_number and len(str(number)) == 3:
+# # # #         try:
+# # # #             db_data = bytearray(2)
+# # # #             set_int(db_data, 0, int(number))
+# # # #             plc.db_write(db_number, byte_address, db_data)
+# # # #             current_detected_number = number
+# # # #             last_detected_time[number] = current_time
+# # # #             print(f"✅ Number {number} sent to PLC.")
+# # # #         except Exception as e:
+# # # #             print(f"❌ Error sending number to PLC: {e}")
+# # # #
+# # # # class VideoStream:
+# # # #     """Handles RTSP video streaming with automatic reconnection."""
+# # # #     def __init__(self, rtsp_url):
+# # # #         self.rtsp_url = rtsp_url
+# # # #         self.cap = None
+# # # #         self.frame = None
+# # # #         self.running = True
+# # # #         self.lock = threading.Lock()
+# # # #         self.thread = threading.Thread(target=self.update, daemon=True)
+# # # #         self.thread.start()
+# # # #
+# # # #     def update(self):
+# # # #         """Continuously updates frames from the RTSP stream."""
+# # # #         while self.running:
+# # # #             if self.cap is None or not self.cap.isOpened():
+# # # #                 print("♻️ Reconnecting to RTSP stream...")
+# # # #                 self.cap = cv2.VideoCapture(self.rtsp_url)
+# # # #                 time.sleep(2)
+# # # #
+# # # #             ret, frame = self.cap.read()
+# # # #             if ret:
+# # # #                 with self.lock:
+# # # #                     self.frame = frame
+# # # #             else:
+# # # #                 print("⚠️ Failed to read frame, retrying...")
+# # # #                 self.cap.release()
+# # # #                 self.cap = None
+# # # #
+# # # #     def get_frame(self):
+# # # #         """Returns the latest frame."""
+# # # #         with self.lock:
+# # # #             return self.frame
+# # # #
+# # # #     def stop(self):
+# # # #         """Stops video streaming."""
+# # # #         self.running = False
+# # # #         if self.cap:
+# # # #             self.cap.release()
+# # # #
+# # # # # Initialize video stream
+# # # # video_stream = VideoStream(rtsp_url)
+# # # #
+# # # #
+# # # #
+# # # # # OCR Processing function
+# # # # def process_ocr(img_crop):
+# # # #     ocr_result = ocr.ocr(img_crop, cls=False, det=False, rec=True)
+# # # #     if len(ocr_result) > 0:
+# # # #         for line in ocr_result:
+# # # #             for word_info in line:
+# # # #                 if isinstance(word_info, tuple) and len(word_info) >= 2:
+# # # #                     text = word_info[0]
+# # # #                     confidence = word_info[1]
+# # # #                     if text.isdigit() and confidence >= 0.25:
+# # # #                         return int(text)
+# # # #                     else:
+# # # #                         return 0
+# # # #     return None
+# # # #
+# # # # # Frame generator function
+# # # # def frame_generator():
+# # # #     """Processes video frames, detects OCR regions, extracts text, saves images, and sends data to PLC."""
+# # # #     while True:
+# # # #         frame = video_stream.get_frame()
+# # # #         if frame is None:
+# # # #             continue  # Skip if no frame is available
+# # # #
+# # # #         img_resized = cv2.resize(frame, (480, 480))
+# # # #         cv2.circle(img_resized, (center_x, center_y), 5, (0, 0, 255), -1)  # Mark detection center
+# # # #
+# # # #         # YOLO Object Detection
+# # # #         results = model(img_resized, conf=0.35, imgsz=480, device='cpu')
+# # # #
+# # # #         for result in results:
+# # # #             if hasattr(result, 'boxes'):
+# # # #                 for box in result.boxes.cpu().numpy():
+# # # #                     v = box.xyxy[0].astype(int)
+# # # #                     cls = int(box.cls[0])
+# # # #                     conf = box.conf[0]
+# # # #
+# # # #                     if cls in class_names:
+# # # #                         x, y, w, h = v[0], v[1], v[2], v[3]
+# # # #
+# # # #                         # Ensure cropping within image boundaries
+# # # #                         if x < 0 or y < 0 or w > img_resized.shape[1] or h > img_resized.shape[0]:
+# # # #                             print("⚠️ Cropping out of bounds, skipping detection.")
+# # # #                             continue
+# # # #
+# # # #                         cx, cy = (x + w) // 2, (y + h) // 2
+# # # #
+# # # #                         # Check if detected object is near the center
+# # # #                         if abs(cx - center_x) <= tolerance and abs(cy - center_y) <= tolerance:
+# # # #                             color = (0, 255, 0)
+# # # #                             label = f"{class_names[cls]} {conf:.2f}"
+# # # #                             cv2.rectangle(img_resized, (x, y), (w, h), color, 2)
+# # # #                             cv2.putText(img_resized, label, (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+# # # #                             print(f"📌 Object detected at ({cx}, {cy})")
+# # # #
+# # # #                             # Crop detected OCR region
+# # # #                             cropped_img = img_resized[y:h, x:w].copy()
+# # # #
+# # # #                             # Check if crop is empty
+# # # #                             if cropped_img is None or cropped_img.size == 0:
+# # # #                                 print(" Empty cropped image, skipping OCR.")
+# # # #                                 continue
+# # # #
+# # # #                             # Call the process_ocr function to extract text from the cropped image
+# # # #                             cropped_img = cv2.cvtColor(cropped_img, cv2.COLOR_BGR2GRAY)
+# # # #
+# # # #                             detected_number = process_ocr(cropped_img)
+# # # #
+# # # #                             if detected_number is not None:
+# # # #                                 print(f"🔍 Detected OCR Text: {detected_number}")
+# # # #                                 write_to_plc(detected_number)
+# # # #                             else:
+# # # #                                 print("⚠️ No valid 3-digit number detected, sending default value 0 to PLC.")
+# # # #                                 write_to_plc(0)
+# # # #
+# # # #                             # Display the cropped OCR image
+# # # #                             cv2.imshow("Detected OCR", cropped_img)
+# # # #                             cv2.waitKey(1)
+# # # #
+# # # #         yield img_resized  # Yield frame for display
+# # # #
+# # # # # Display and process frames
+# # # # for frame in frame_generator():
+# # # #     cv2.imshow('RTSP Stream', frame)
+# # # #     if cv2.waitKey(1) & 0xFF == ord('q'):
+# # # #         break
+# # # #
+# # # # # Cleanup on exit
+# # # # video_stream.stop()
+# # # # cv2.destroyAllWindows()
+# # #
+# # #
+# # #
+# # #
+# # #
+# # # import cv2
+# # # import torch
+# # # import os
+# # # import time
+# # # import threading
+# # # import snap7
+# # # from snap7.util import set_int
+# # # from paddleocr import PaddleOCR
+# # # from ultralytics import YOLO
+# # # import numpy as np
+# # #
+# # # # Initialize PaddleOCR and YOLO model
+# # # ocr = PaddleOCR(use_angle_cls=True, lang='en')
+# # # model = YOLO("C:/Users/User/Desktop/ocr/ocr_new.pt")  # Update with your trained model path
+# # #
+# # # # PLC Setup
+# # # plc = snap7.client.Client()
+# # # plc.connect('192.168.0.30', rack=0, slot=2)
+# # # if plc.get_connected():
+# # #     print("PLC True")
+# # # else:
+# # #     print("PLC False")
+# # # db_number = 125  # Data block number
+# # # byte_address = 2  # Start address for DBW2
+# # #
+# # # # RTSP Camera Stream
+# # # rtsp_url = "rtsp://admin:Coke@2024@192.168.1.105:554/Streaming/Channels/101/"
+# # #
+# # # # Define class names
+# # # class_names = {0: 'ocr'}
+# # #
+# # # # Detection Parameters
+# # # center_x, center_y = 242, 152  # Detection center coordinates
+# # # tolerance = 115  # Tolerance range for bounding box proximity
+# # # current_detected_number = None  # Track last detected number
+# # #
+# # # # Create a directory to save cropped OCR images
+# # # output_dir = "detected_ocr"
+# # # os.makedirs(output_dir, exist_ok=True)
+# # #
+# # # def check_plc_connection():
+# # #     """Reconnects to PLC if disconnected."""
+# # #     if not plc.get_connected():
+# # #         print("Reconnecting to PLC...")
+# # #         plc.connect('192.168.0.30', rack=0, slot=2)
+# # #
+# # # # def write_to_plc(number):
+# # # #     """Writes detected number to PLC only if it changes and is a 3-digit number."""
+# # # #     global current_detected_number
+# # # #     if number != current_detected_number and len(str(number)) == 3:  # Ensure it's a 3-digit number
+# # # #         try:
+# # # #             db_data = bytearray(2)
+# # # #             set_int(db_data, 0, int(number))
+# # # #             plc.db_write(db_number, byte_address, db_data)
+# # # #             current_detected_number = number
+# # # #             print(f"✅ Number {number} sent to PLC.")
+# # # #         except Exception as e:
+# # # #             print(f"❌ Error sending number to PLC: {e}")
+# # #
+# # # last_detected_time = {}
+# # #
+# # # def write_to_plc(number):
+# # #     global current_detected_number, last_detected_time
+# # #     current_time = time.time()
+# # #
+# # #     # if number in last_detected_time and (current_time - last_detected_time[number]) < 120:
+# # #     #     print(f"⏳ Number {number} already sent, skipping (wait for 5 min).")
+# # #     #     return
+# # #
+# # #     if number != current_detected_number and (len(str(number)) == 3 or number == 0):
+# # #         try:
+# # #             db_data = bytearray(2)
+# # #             set_int(db_data, 0, int(number))
+# # #             plc.db_write(db_number, byte_address, db_data)
+# # #             current_detected_number = number
+# # #             last_detected_time[number] = current_time
+# # #             print(f"✅ Number {number} sent to PLC.")
+# # #         except Exception as e:
+# # #             print(f"❌ Error sending number to PLC: {e}")
+# # #
+# # # class VideoStream:
+# # #     """Handles RTSP video streaming with automatic reconnection."""
+# # #     def __init__(self, rtsp_url):
+# # #         self.rtsp_url = rtsp_url
+# # #         self.cap = None
+# # #         self.frame = None
+# # #         self.running = True
+# # #         self.lock = threading.Lock()
+# # #         self.thread = threading.Thread(target=self.update, daemon=True)
+# # #         self.thread.start()
+# # #
+# # #     def update(self):
+# # #         """Continuously updates frames from the RTSP stream."""
+# # #         while self.running:
+# # #             if self.cap is None or not self.cap.isOpened():
+# # #                 print("♻️ Reconnecting to RTSP stream...")
+# # #                 self.cap = cv2.VideoCapture(self.rtsp_url)
+# # #                 time.sleep(2)
+# # #
+# # #             ret, frame = self.cap.read()
+# # #             if ret:
+# # #                 with self.lock:
+# # #                     self.frame = frame
+# # #             else:
+# # #                 print("⚠️ Failed to read frame, retrying...")
+# # #                 self.cap.release()
+# # #                 self.cap = None
+# # #
+# # #     def get_frame(self):
+# # #         """Returns the latest frame."""
+# # #         with self.lock:
+# # #             return self.frame
+# # #
+# # #     def stop(self):
+# # #         """Stops video streaming."""
+# # #         self.running = False
+# # #         if self.cap:
+# # #             self.cap.release()
+# # #
+# # # # Initialize video stream
+# # # video_stream = VideoStream(rtsp_url)
+# # #
+# # #
+# # # correct_mapping = {
+# # #     609: 609, 509: 609,
+# # #     616: 616, 619: 616,
+# # #     634: 634, 694: 634,
+# # #     603: 603, 803: 603,
+# # #     603: 603, 803: 603,
+# # #     604: 604, 805:604
+# # # }
+# # #
+# # # def correct_number(number):
+# # #
+# # #     return correct_mapping.get(number, number)
+# # #
+# # # def process_ocr(img_crop):
+# # #
+# # #     ocr_result = ocr.ocr(img_crop, cls=False, det=False, rec=True)
+# # #     if len(ocr_result) > 0:
+# # #         for line in ocr_result:
+# # #             for word_info in line:
+# # #                 if isinstance(word_info, tuple) and len(word_info) >= 2:
+# # #                     text = word_info[0]
+# # #                     confidence = word_info[1]
+# # #                     if text.isdigit() and confidence >= 0.40:
+# # #                         detected_number = int(text)
+# # #                         corrected_number = correct_number(detected_number)
+# # #                         return corrected_number
+# # #     return None
+# # #
+# # #
+# # # # OCR Processing function
+# # # # def process_ocr(img_crop):
+# # # #     ocr_result = ocr.ocr(img_crop, cls=False, det=False, rec=True)
+# # # #     if len(ocr_result) > 0:
+# # # #         for line in ocr_result:
+# # # #             for word_info in line:
+# # # #                 if isinstance(word_info, tuple) and len(word_info) >= 2:
+# # # #                     text = word_info[0]
+# # # #                     confidence = word_info[1]
+# # # #                     if text.isdigit() and confidence >= 0.45:
+# # # #                         return int(text)
+# # # #                     else:
+# # # #                         return 0
+# # # #     return None
+# # # last_detection_time = time.time()
+# # # # Frame generator function
+# # # def frame_generator():
+# # #     global last_detection_time
+# # #     """Processes video frames, detects OCR regions, extracts text, saves images, and sends data to PLC."""
+# # #     while True:
+# # #         frame = video_stream.get_frame()
+# # #         if frame is None:
+# # #             continue  # Skip if no frame is available
+# # #
+# # #         img_resized = cv2.resize(frame, (480, 480))
+# # #         cv2.circle(img_resized, (center_x, center_y), 1, (0, 0, 255), -1)  # Mark detection center
+# # #
+# # #         # YOLO Object Detection
+# # #         results = model(img_resized, conf=0.30, imgsz=480, device='cpu')
+# # #         object_detected= None
+# # #
+# # #         for result in results:
+# # #             if hasattr(result, 'boxes'):
+# # #                 for box in result.boxes.cpu().numpy():
+# # #                     v = box.xyxy[0].astype(int)
+# # #                     cls = int(box.cls[0])
+# # #                     conf = box.conf[0]
+# # #
+# # #                     if cls in class_names:
+# # #                         x, y, w, h = v[0], v[1], v[2], v[3]
+# # #
+# # #                         # Ensure cropping within image boundaries
+# # #                         if x < 0 or y < 0 or w > img_resized.shape[1] or h > img_resized.shape[0]:
+# # #                             print("⚠️ Cropping out of bounds, skipping detection.")
+# # #                             continue
+# # #
+# # #                         cx, cy = (x + w) // 2, (y + h) // 2
+# # #
+# # #                         # Check if detected object is near the center
+# # #                         if abs(cx - center_x) <= tolerance and abs(cy - center_y) <= tolerance:
+# # #                             color = (0, 255, 0)
+# # #                             label = f"{class_names[cls]} {conf:.2f}"
+# # #                             cv2.rectangle(img_resized, (x, y), (w, h), color, 2)
+# # #                             cv2.putText(img_resized, label, (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+# # #                             print(f"📌 Object detected at ({cx}, {cy})")
+# # #                             object_detected = True
+# # #                             last_detection_time = time.time()
+# # #
+# # #                             # Crop detected OCR region
+# # #                             cropped_img = img_resized[y:h, x:w].copy()
+# # #
+# # #                             # Check if crop is empty
+# # #                             if cropped_img is None or cropped_img.size == 0:
+# # #                                 print(" Empty cropped image, skipping OCR.")
+# # #                                 continue
+# # #
+# # #                             # Call the process_ocr function to extract text from the cropped image
+# # #                             cropped_img = cv2.cvtColor(cropped_img, cv2.COLOR_BGR2GRAY)
+# # #                             # kernel = np.ones((1, 1), np.uint8)
+# # #                             # cropped_img = cv2.erode(cropped_img, kernel)
+# # #                             # cropped_img = cv2.GaussianBlur(cropped_img, (5, 5), 0)
+# # #                             # cropped_img = cv2.adaptiveThreshold(cropped_img, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+# # #                             #                                cv2.THRESH_BINARY, 11, 2)
+# # #                             if cropped_img is not None and cropped_img.size > 0:
+# # #                                 save_path = "D:/Huma_detection/image"
+# # #                                 os.makedirs(save_path, exist_ok=True)
+# # #
+# # #                                 timestamp = time.strftime("%Y%m%d_%H%M%S")
+# # #                                 filename = f"{save_path}/ocr_crop_{timestamp}.jpg"
+# # #
+# # #                                 cv2.imwrite(filename, cropped_img)
+# # #                                 # print(f"✅ Cropped image saved at: {filename}")
+# # #
+# # #                             detected_number = process_ocr(cropped_img)
+# # #
+# # #                             if detected_number is not None:
+# # #                                 print(f"🔍 Detected OCR Text: {detected_number}")
+# # #                                 write_to_plc(detected_number)
+# # #                             else:
+# # #                                 print("⚠️ No valid 3-digit number detected, sending default value 0 to PLC.")
+# # #                                 write_to_plc(0)
+# # #
+# # #                             # Display the cropped OCR image
+# # #                             cv2.imshow("Detected OCR", cropped_img)
+# # #                             cv2.waitKey(1)
+# # #         if not object_detected and (time.time() - last_detection_time) >20:
+# # #             write_to_plc(0)
+# # #             print("⚠️ No object detected, sending default value 0 to PLC.")
+# # #         yield img_resized  # Yield frame for display
+# # #
+# # # # Display and process frames
+# # # for frame in frame_generator():
+# # #     cv2.imshow('RTSP Stream', frame)
+# # #     if cv2.waitKey(1) & 0xFF == ord('q'):
+# # #         break
+# # #
+# # # # Cleanup on exit
+# # # video_stream.stop()
+# # # cv2.destroyAllWindows()
+# #
+# #
+# #
+# # import cv2
+# # import torch
+# # import os
+# # import time
+# # import threading
+# # import snap7
+# # from snap7.util import set_int
+# # from paddleocr import PaddleOCR
+# # from ultralytics import YOLO
+# # import numpy as np
+# #
+# # # Initialize PaddleOCR and YOLO model
+# # ocr = PaddleOCR(use_angle_cls=True, lang='en')
+# # model = YOLO("C:/Users/User/Desktop/ocr/ocr_new.pt")  # Update with your trained model path
+# #
+# # # PLC Setup
+# # plc = snap7.client.Client()
+# # plc.connect('192.168.0.30', rack=0, slot=2)
+# # if plc.get_connected():
+# #     print("PLC True")
+# # else:
+# #     print("PLC False")
+# # db_number = 125  # Data block number
+# # byte_address = 2  # Start address for DBW2
+# #
+# # # RTSP Camera Stream
+# # rtsp_url = "rtsp://admin:Coke@2024@192.168.1.105:554/Streaming/Channels/101/"
+# #
+# # # Define class names
+# # class_names = {0: 'ocr'}
+# #
+# # # Detection Parameters
+# # center_x, center_y = 242, 152  # Detection center coordinates
+# # tolerance = 115  # Tolerance range for bounding box proximity
+# # current_detected_number = None  # Track last detected number
+# #
+# # # Create a directory to save cropped OCR images
+# # output_dir = "detected_ocr"
+# # os.makedirs(output_dir, exist_ok=True)
+# #
+# # def check_plc_connection():
+# #     """Reconnects to PLC if disconnected."""
+# #     if not plc.get_connected():
+# #         print("Reconnecting to PLC...")
+# #         plc.connect('192.168.0.30', rack=0, slot=2)
+# #
+# # # def write_to_plc(number):
+# # #     """Writes detected number to PLC only if it changes and is a 3-digit number."""
+# # #     global current_detected_number
+# # #     if number != current_detected_number and len(str(number)) == 3:  # Ensure it's a 3-digit number
+# # #         try:
+# # #             db_data = bytearray(2)
+# # #             set_int(db_data, 0, int(number))
+# # #             plc.db_write(db_number, byte_address, db_data)
+# # #             current_detected_number = number
+# # #             print(f"✅ Number {number} sent to PLC.")
+# # #         except Exception as e:
+# # #             print(f"❌ Error sending number to PLC: {e}")
+# #
+# # last_detected_time = {}
+# #
+# # def write_to_plc(number):
+# #     global current_detected_number, last_detected_time
+# #     current_time = time.time()
+# #
+# #     # if number in last_detected_time and (current_time - last_detected_time[number]) < 120:
+# #     #     print(f"⏳ Number {number} already sent, skipping (wait for 5 min).")
+# #     #     return
+# #
+# #     if number != current_detected_number and (len(str(number)) == 3 or number == 0):
+# #         try:
+# #             db_data = bytearray(2)
+# #             set_int(db_data, 0, int(number))
+# #             plc.db_write(db_number, byte_address, db_data)
+# #             current_detected_number = number
+# #             last_detected_time[number] = current_time
+# #             print(f"✅ Number {number} sent to PLC.")
+# #         except Exception as e:
+# #             print(f"❌ Error sending number to PLC: {e}")
+# #
+# # class VideoStream:
+# #     """Handles RTSP video streaming with automatic reconnection."""
+# #     def __init__(self, rtsp_url):
+# #         self.rtsp_url = rtsp_url
+# #         self.cap = None
+# #         self.frame = None
+# #         self.running = True
+# #         self.lock = threading.Lock()
+# #         self.thread = threading.Thread(target=self.update, daemon=True)
+# #         self.thread.start()
+# #
+# #     def update(self):
+# #         """Continuously updates frames from the RTSP stream."""
+# #         while self.running:
+# #             if self.cap is None or not self.cap.isOpened():
+# #                 print("♻️ Reconnecting to RTSP stream...")
+# #                 self.cap = cv2.VideoCapture(self.rtsp_url)
+# #                 time.sleep(2)
+# #
+# #             ret, frame = self.cap.read()
+# #             if ret:
+# #                 with self.lock:
+# #                     self.frame = frame
+# #             else:
+# #                 print("⚠️ Failed to read frame, retrying...")
+# #                 self.cap.release()
+# #                 self.cap = None
+# #
+# #     def get_frame(self):
+# #         """Returns the latest frame."""
+# #         with self.lock:
+# #             return self.frame
+# #
+# #     def stop(self):
+# #         """Stops video streaming."""
+# #         self.running = False
+# #         if self.cap:
+# #             self.cap.release()
+# #
+# # # Initialize video stream
+# # video_stream = VideoStream(rtsp_url)
+# #
+# #
+# # correct_mapping = {
+# #     609: 609, 509: 609,
+# #     603: 603, 903: 603,
+# #     634: 634, 694: 634,
+# #     603: 603, 803: 603,
+# #     603: 603, 803: 603,
+# #     604: 604, 805: 604,
+# #     677: 677, 577: 677,
+# #     601: 601, 501: 601
+# # }
+# #
+# # def correct_number(number):
+# #
+# #     return correct_mapping.get(number, number)
+# #
+# # def process_ocr(img_crop):
+# #
+# #     ocr_result = ocr.ocr(img_crop, cls=False, det=False, rec=True)
+# #     if len(ocr_result) > 0:
+# #         for line in ocr_result:
+# #             for word_info in line:
+# #                 if isinstance(word_info, tuple) and len(word_info) >= 2:
+# #                     text = word_info[0]
+# #                     confidence = word_info[1]
+# #                     if text.isdigit() and confidence >= 0.35:
+# #                         detected_number = int(text)
+# #                         corrected_number = correct_number(detected_number)
+# #                         return corrected_number
+# #     return None
+# #
+# #
+# # # OCR Processing function
+# # # def process_ocr(img_crop):
+# # #     ocr_result = ocr.ocr(img_crop, cls=False, det=False, rec=True)
+# # #     if len(ocr_result) > 0:
+# # #         for line in ocr_result:
+# # #             for word_info in line:
+# # #                 if isinstance(word_info, tuple) and len(word_info) >= 2:
+# # #                     text = word_info[0]
+# # #                     confidence = word_info[1]
+# # #                     if text.isdigit() and confidence >= 0.45:
+# # #                         return int(text)
+# # #                     else:
+# # #                         return 0
+# # #     return None
+# # last_detection_time = time.time()
+# # # Frame generator function
+# # def frame_generator():
+# #     global last_detection_time
+# #     """Processes video frames, detects OCR regions, extracts text, saves images, and sends data to PLC."""
+# #     while True:
+# #         frame = video_stream.get_frame()
+# #         if frame is None:
+# #             continue  # Skip if no frame is available
+# #
+# #         img_resized = cv2.resize(frame, (480, 480))
+# #         cv2.circle(img_resized, (center_x, center_y), 1, (0, 0, 255), -1)  # Mark detection center
+# #
+# #         # YOLO Object Detection
+# #         results = model(img_resized, conf=0.30, imgsz=480, device='cpu')
+# #         object_detected= None
+# #
+# #         for result in results:
+# #             if hasattr(result, 'boxes'):
+# #                 for box in result.boxes.cpu().numpy():
+# #                     v = box.xyxy[0].astype(int)
+# #                     cls = int(box.cls[0])
+# #                     conf = box.conf[0]
+# #
+# #                     if cls in class_names:
+# #                         x, y, w, h = v[0], v[1], v[2], v[3]
+# #
+# #                         # Ensure cropping within image boundaries
+# #                         if x < 0 or y < 0 or w > img_resized.shape[1] or h > img_resized.shape[0]:
+# #                             # print("⚠️ Cropping out of bounds, skipping detection.")
+# #                             continue
+# #
+# #                         cx, cy = (x + w) // 2, (y + h) // 2
+# #
+# #                         # Check if detected object is near the center
+# #                         if abs(cx - center_x) <= tolerance and abs(cy - center_y) <= tolerance:
+# #                             color = (0, 255, 0)
+# #                             label = f"{class_names[cls]} {conf:.2f}"
+# #                             cv2.rectangle(img_resized, (x, y), (w, h), color, 2)
+# #                             cv2.putText(img_resized, label, (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+# #                             # print(f"📌 Object detected at ({cx}, {cy})")
+# #                             object_detected = True
+# #                             last_detection_time = time.time()
+# #
+# #                             # Crop detected OCR region
+# #                             cropped_img = img_resized[y:h, x:w].copy()
+# #
+# #                             # Check if crop is empty
+# #                             if cropped_img is None or cropped_img.size == 0:
+# #                                 # print(" Empty cropped image, skipping OCR.")
+# #                                 continue
+# #
+# #                             # Call the process_ocr function to extract text from the cropped image
+# #                             cropped_img = cv2.cvtColor(cropped_img, cv2.COLOR_BGR2GRAY)
+# #                             # kernel = np.ones((1, 1), np.uint8)
+# #                             # cropped_img = cv2.erode(cropped_img, kernel)
+# #                             # cropped_img = cv2.GaussianBlur(cropped_img, (5, 5), 0)
+# #                             # cropped_img = cv2.adaptiveThreshold(cropped_img, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+# #                             #                                cv2.THRESH_BINARY, 11, 2)
+# #                             if cropped_img is not None and cropped_img.size > 0:
+# #                                 save_path = "D:/Huma_detection/image"
+# #                                 os.makedirs(save_path, exist_ok=True)
+# #
+# #                                 timestamp = time.strftime("%Y%m%d_%H%M%S")
+# #                                 filename = f"{save_path}/ocr_crop_{timestamp}.jpg"
+# #
+# #                                 cv2.imwrite(filename, cropped_img)
+# #                                 # print(f"✅ Cropped image saved at: {filename}")
+# #
+# #                             detected_number = process_ocr(cropped_img)
+# #
+# #                             if detected_number is not None:
+# #                                 print(f"🔍 Detected OCR Text: {detected_number}")
+# #                                 write_to_plc(detected_number)
+# #                             else:
+# #                                 print("⚠️ No valid 3-digit number detected, sending default value 0 to PLC.")
+# #                                 write_to_plc(0)
+# #
+# #                             # Display the cropped OCR image
+# #                             cv2.imshow("Detected OCR", cropped_img)
+# #                             cv2.waitKey(1)
+# #         if not object_detected and (time.time() - last_detection_time) >15:
+# #             write_to_plc(0)
+# #             print("⚠️ No object detected, sending default value 0 to PLC.")
+# #         yield img_resized  # Yield frame for display
+# #
+# # # Display and process frames
+# # for frame in frame_generator():
+# #     cv2.imshow('RTSP Stream', frame)
+# #     if cv2.waitKey(1) & 0xFF == ord('q'):
+# #         break
+# #
+# # # Cleanup on exit
+# # video_stream.stop()
+# # cv2.destroyAllWindows()
+#
+#
+# import cv2
+# import torch
+# import os
+# import time
+# import threading
+# import snap7
+# from snap7.util import set_int
+# from paddleocr import PaddleOCR
+# from ultralytics import YOLO
+# import numpy as np
+#
+# # Initialize PaddleOCR and YOLO model
+# ocr = PaddleOCR(use_angle_cls=True, lang='en')
+# model = YOLO("C:/Users/User/Desktop/ocr/ocr_new.pt")  # Update with your trained model path
+#
+# # PLC Setup
+# plc = snap7.client.Client()
+# plc.connect('192.168.0.30', rack=0, slot=2)
+# if plc.get_connected():
+#     print("PLC True")
+# else:
+#     print("PLC False")
+# db_number = 125  # Data block number
+# byte_address = 2  # Start address for DBW2
+#
+# # RTSP Camera Stream
+# rtsp_url = "rtsp://admin:Coke@2024@192.168.1.105:554/Streaming/Channels/101/"
+#
+# # Define class names
+# class_names = {0: 'ocr'}
+#
+# # Detection Parameters
+# center_x, center_y = 242, 152  # Detection center coordinates
+# tolerance = 115  # Tolerance range for bounding box proximity
+# current_detected_number = None  # Track last detected number
+#
+# # Create a directory to save cropped OCR images
+# output_dir = "detected_ocr"
+# os.makedirs(output_dir, exist_ok=True)
+#
+# def check_plc_connection():
+#     """Reconnects to PLC if disconnected."""
+#     if not plc.get_connected():
+#         print("Reconnecting to PLC...")
+#         plc.connect('192.168.0.30', rack=0, slot=2)
+#
+# # def write_to_plc(number):
+# #     """Writes detected number to PLC only if it changes and is a 3-digit number."""
+# #     global current_detected_number
+# #     if number != current_detected_number and len(str(number)) == 3:  # Ensure it's a 3-digit number
+# #         try:
+# #             db_data = bytearray(2)
+# #             set_int(db_data, 0, int(number))
+# #             plc.db_write(db_number, byte_address, db_data)
+# #             current_detected_number = number
+# #             print(f"✅ Number {number} sent to PLC.")
+# #         except Exception as e:
+# #             print(f"❌ Error sending number to PLC: {e}")
+#
+# last_detected_time = {}
+#
+# def write_to_plc(number):
+#     global current_detected_number, last_detected_time
+#     current_time = time.time()
+#
+#     # if number in last_detected_time and (current_time - last_detected_time[number]) < 120:
+#     #     print(f"⏳ Number {number} already sent, skipping (wait for 5 min).")
+#     #     return
+#
+#     if number != current_detected_number and (len(str(number)) == 3 or number == 0):
+#         try:
+#             db_data = bytearray(2)
+#             set_int(db_data, 0, int(number))
+#             plc.db_write(db_number, byte_address, db_data)
+#             current_detected_number = number
+#             last_detected_time[number] = current_time
+#             print(f"✅ Number {number} sent to PLC.")
+#         except Exception as e:
+#             print(f"❌ Error sending number to PLC: {e}")
+#
+# class VideoStream:
+#     """Handles RTSP video streaming with automatic reconnection."""
+#     def __init__(self, rtsp_url):
+#         self.rtsp_url = rtsp_url
+#         self.cap = None
+#         self.frame = None
+#         self.running = True
+#         self.lock = threading.Lock()
+#         self.thread = threading.Thread(target=self.update, daemon=True)
+#         self.thread.start()
+#
+#     def update(self):
+#         """Continuously updates frames from the RTSP stream."""
+#         while self.running:
+#             if self.cap is None or not self.cap.isOpened():
+#                 print("♻️ Reconnecting to RTSP stream...")
+#                 self.cap = cv2.VideoCapture(self.rtsp_url)
+#                 time.sleep(2)
+#
+#             ret, frame = self.cap.read()
+#             if ret:
+#                 with self.lock:
+#                     self.frame = frame
+#             else:
+#                 print("⚠️ Failed to read frame, retrying...")
+#                 self.cap.release()
+#                 self.cap = None
+#
+#     def get_frame(self):
+#         """Returns the latest frame."""
+#         with self.lock:
+#             return self.frame
+#
+#     def stop(self):
+#         """Stops video streaming."""
+#         self.running = False
+#         if self.cap:
+#             self.cap.release()
+#
+# # Initialize video stream
+# video_stream = VideoStream(rtsp_url)
+#
+#
+# correct_mapping = {
+#     609: 609, 509: 609,
+#     603: 603, 903: 603,
+#     634: 634, 694: 634,
+#     603: 603, 803: 603,
+#     603: 603, 803: 603,
+#     604: 604, 805: 604,
+#     677: 677, 577: 677,
+#     601: 601, 501: 601,
+#     659: 659, 559: 659,
+#     657: 657, 557: 657,
+#     608: 608, 508: 608
+# }
+#
+# def correct_number(number):
+#
+#     return correct_mapping.get(number, number)
+#
+# def process_ocr(img_crop):
+#
+#     ocr_result = ocr.ocr(img_crop, cls=False, det=False, rec=True)
+#     if len(ocr_result) > 0:
+#         for line in ocr_result:
+#             for word_info in line:
+#                 if isinstance(word_info, tuple) and len(word_info) >= 2:
+#                     text = word_info[0]
+#                     confidence = word_info[1]
+#                     if text.isdigit() and confidence >= 0.35:
+#                         detected_number = int(text)
+#                         corrected_number = correct_number(detected_number)
+#                         return corrected_number
+#     return None
+#
+#
+# # OCR Processing function
+# # def process_ocr(img_crop):
+# #     ocr_result = ocr.ocr(img_crop, cls=False, det=False, rec=True)
+# #     if len(ocr_result) > 0:
+# #         for line in ocr_result:
+# #             for word_info in line:
+# #                 if isinstance(word_info, tuple) and len(word_info) >= 2:
+# #                     text = word_info[0]
+# #                     confidence = word_info[1]
+# #                     if text.isdigit() and confidence >= 0.45:
+# #                         return int(text)
+# #                     else:
+# #                         return 0
+# #     return None
+# last_detection_time = time.time()
+# # Frame generator function
+# def frame_generator():
+#     global last_detection_time
+#     """Processes video frames, detects OCR regions, extracts text, saves images, and sends data to PLC."""
+#     while True:
+#         frame = video_stream.get_frame()
+#         if frame is None:
+#             continue  # Skip if no frame is available
+#
+#         img_resized = cv2.resize(frame, (480, 480))
+#         cv2.circle(img_resized, (center_x, center_y), 1, (0, 0, 255), -1)  # Mark detection center
+#
+#         # YOLO Object Detection
+#         results = model(img_resized, conf=0.30, imgsz=480, device='cpu')
+#         object_detected= None
+#
+#         for result in results:
+#             if hasattr(result, 'boxes'):
+#                 for box in result.boxes.cpu().numpy():
+#                     v = box.xyxy[0].astype(int)
+#                     cls = int(box.cls[0])
+#                     conf = box.conf[0]
+#
+#                     if cls in class_names:
+#                         x, y, w, h = v[0], v[1], v[2], v[3]
+#
+#                         # Ensure cropping within image boundaries
+#                         if x < 0 or y < 0 or w > img_resized.shape[1] or h > img_resized.shape[0]:
+#                             # print("⚠️ Cropping out of bounds, skipping detection.")
+#                             continue
+#
+#                         cx, cy = (x + w) // 2, (y + h) // 2
+#
+#                         # Check if detected object is near the center
+#                         if abs(cx - center_x) <= tolerance and abs(cy - center_y) <= tolerance:
+#                             color = (0, 255, 0)
+#                             label = f"{class_names[cls]} {conf:.2f}"
+#                             cv2.rectangle(img_resized, (x, y), (w, h), color, 2)
+#                             cv2.putText(img_resized, label, (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+#                             # print(f"📌 Object detected at ({cx}, {cy})")
+#                             object_detected = True
+#                             last_detection_time = time.time()
+#
+#                             # Crop detected OCR region
+#                             cropped_img = img_resized[y:h, x:w].copy()
+#
+#                             # Check if crop is empty
+#                             if cropped_img is None or cropped_img.size == 0:
+#                                 # print(" Empty cropped image, skipping OCR.")
+#                                 continue
+#
+#                             # Call the process_ocr function to extract text from the cropped image
+#                             cropped_img = cv2.cvtColor(cropped_img, cv2.IMREAD_GRAYSCALE)
+#                             # denoised = cv2.bilateralFilter(cropped_img, d=7, sigmaColor=5, sigmaSpace=75)
+#                             # gaussian = cv2.GaussianBlur(denoised, (5, 5), 10.0)
+#                             # cropped_img = cv2.addWeighted(denoised, 1.6, gaussian, -0.6, 0)
+#
+#                             # kernel = np.ones((1, 1), np.uint8)
+#                             # cropped_img = cv2.erode(cropped_img, kernel)
+#                             # cropped_img = cv2.GaussianBlur(cropped_img, (5, 5), 0)
+#                             # cropped_img = cv2.adaptiveThreshold(cropped_img, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+#                             #                                cv2.THRESH_BINARY, 11, 2)
+#                             # if cropped_img is not None and cropped_img.size > 0:
+#                             #     save_path = "D:/Huma_detection/image"
+#                             #     os.makedirs(save_path, exist_ok=True)
+#                             #
+#                             #     timestamp = time.strftime("%Y%m%d_%H%M%S")
+#                             #     filename = f"{save_path}/ocr_crop_{timestamp}.jpg"
+#                             #
+#                             #     cv2.imwrite(filename, cropped_img)
+#                                 # print(f"✅ Cropped image saved at: {filename}")
+#
+#                             detected_number = process_ocr(cropped_img)
+#
+#                             if detected_number is not None:
+#                                 print(f"🔍 Detected OCR Text: {detected_number}")
+#                                 write_to_plc(detected_number)
+#                             else:
+#                                 print("⚠️ No valid 3-digit number detected, sending default value 0 to PLC.")
+#                                 write_to_plc(0)
+#
+#                             # Display the cropped OCR image
+#                             cv2.imshow("Detected OCR", cropped_img)
+#                             cv2.waitKey(1)
+#         if not object_detected and (time.time() - last_detection_time) >15:
+#             write_to_plc(0)
+#             print("⚠️ No object detected, sending default value 0 to PLC.")
+#         yield img_resized  # Yield frame for display
+#
+# # Display and process frames
+# for frame in frame_generator():
+#     cv2.imshow('RTSP Stream', frame)
+#     if cv2.waitKey(1) & 0xFF == ord('q'):
+#         break
+#
+# # Cleanup on exit
+# video_stream.stop()
+# cv2.destroyAllWindows()
+
+
+
+
+import cv2
+import torch
+import os
+import time
+import threading
+import snap7
+from snap7.util import set_int
+from paddleocr import PaddleOCR
+from ultralytics import YOLO
+import numpy as np
+
+# Initialize PaddleOCR and YOLO model
+ocr = PaddleOCR(use_angle_cls=True, lang='en')
+model = YOLO("C:/Users/User/Desktop/ocr/ocr_new.pt")  # Update with your trained model path
+
+# PLC Setup
+plc = snap7.client.Client()
+plc.connect('192.168.0.30', rack=0, slot=2)
+if plc.get_connected():
+    print("PLC True")
+else:
+    print("PLC False")
+db_number = 125  # Data block number
+byte_address = 2  # Start address for DBW2
+
+# RTSP Camera Stream
+rtsp_url = "rtsp://admin:Coke@2024@192.168.1.105:554/Streaming/Channels/101/"
+
+# Define class names
+class_names = {0: 'ocr'}
+
+# Detection Parameters
+center_x, center_y = 240, 280  # Detection center coordinates
+tolerance = 115  # Tolerance range for bounding box proximity
+current_detected_number = None  # Track last detected number
+
+# Create a directory to save cropped OCR images
+output_dir = "detected_ocr"
+os.makedirs(output_dir, exist_ok=True)
+
+def check_plc_connection():
+    """Reconnects to PLC if disconnected."""
+    if not plc.get_connected():
+        print("Reconnecting to PLC...")
+        plc.connect('192.168.0.30', rack=0, slot=2)
+
+# def write_to_plc(number):
+#     """Writes detected number to PLC only if it changes and is a 3-digit number."""
+#     global current_detected_number
+#     if number != current_detected_number and len(str(number)) == 3:  # Ensure it's a 3-digit number
+#         try:
+#             db_data = bytearray(2)
+#             set_int(db_data, 0, int(number))
+#             plc.db_write(db_number, byte_address, db_data)
+#             current_detected_number = number
+#             print(f"✅ Number {number} sent to PLC.")
+#         except Exception as e:
+#             print(f"❌ Error sending number to PLC: {e}")
+
+last_detected_time = {}
+
+def write_to_plc(number):
+    global current_detected_number, last_detected_time
+    current_time = time.time()
+
+    # if number in last_detected_time and (current_time - last_detected_time[number]) < 120:
+    #     print(f"⏳ Number {number} already sent, skipping (wait for 5 min).")
+    #     return
+
+    if number != current_detected_number and (len(str(number)) == 3 or number == 0):
+        try:
+            db_data = bytearray(2)
+            set_int(db_data, 0, int(number))
+            plc.db_write(db_number, byte_address, db_data)
+            current_detected_number = number
+            last_detected_time[number] = current_time
+            print(f"✅ Number {number} sent to PLC.")
+        except Exception as e:
+            print(f"❌ Error sending number to PLC: {e}")
+
+class VideoStream:
+    """Handles RTSP video streaming with automatic reconnection."""
+    def __init__(self, rtsp_url):
+        self.rtsp_url = rtsp_url
+        self.cap = None
+        self.frame = None
+        self.running = True
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self.update, daemon=True)
+        self.thread.start()
+
+    def update(self):
+        """Continuously updates frames from the RTSP stream."""
+        while self.running:
+            if self.cap is None or not self.cap.isOpened():
+                print("♻️ Reconnecting to RTSP stream...")
+                self.cap = cv2.VideoCapture(self.rtsp_url)
+                time.sleep(2)
+
+            ret, frame = self.cap.read()
+            if ret:
+                with self.lock:
+                    self.frame = frame
+            else:
+                print("⚠️ Failed to read frame, retrying...")
+                self.cap.release()
+                self.cap = None
+
+    def get_frame(self):
+        """Returns the latest frame."""
+        with self.lock:
+            return self.frame
+
+    def stop(self):
+        """Stops video streaming."""
+        self.running = False
+        if self.cap:
+            self.cap.release()
+
+# Initialize video stream
+video_stream = VideoStream(rtsp_url)
+
+
+correct_mapping = {
+    609: 609, 509: 609,
+    603: 603, 903: 603,
+    634: 634, 694: 634,
+    603: 603, 803: 603,
+    603: 603, 803: 603,
+    604: 604, 805: 604,
+    677: 677, 577: 677,
+    601: 601, 501: 601,
+    659: 659, 559: 659,
+    657: 657, 557: 657,
+    608: 608, 508: 608
+}
+
+def correct_number(number):
+
+    return correct_mapping.get(number, number)
+
+def process_ocr(img_crop):
+
+    ocr_result = ocr.ocr(img_crop, cls=False, det=False, rec=True)
+    if len(ocr_result) > 0:
+        for line in ocr_result:
+            for word_info in line:
+                if isinstance(word_info, tuple) and len(word_info) >= 2:
+                    text = word_info[0]
+                    confidence = word_info[1]
+                    if text.isdigit() and confidence >= 0.25:
+                        detected_number = int(text)
+                        corrected_number = correct_number(detected_number)
+                        return corrected_number
+    return None
+
+
+# OCR Processing function
+# def process_ocr(img_crop):
+#     ocr_result = ocr.ocr(img_crop, cls=False, det=False, rec=True)
+#     if len(ocr_result) > 0:
+#         for line in ocr_result:
+#             for word_info in line:
+#                 if isinstance(word_info, tuple) and len(word_info) >= 2:
+#                     text = word_info[0]
+#                     confidence = word_info[1]
+#                     if text.isdigit() and confidence >= 0.45:
+#                         return int(text)
+#                     else:
+#                         return 0
+#     return None
+last_detection_time = time.time()
+# Frame generator function
+def frame_generator():
+    global last_detection_time
+    """Processes video frames, detects OCR regions, extracts text, saves images, and sends data to PLC."""
+    while True:
+        frame = video_stream.get_frame()
+        if frame is None:
+            continue  # Skip if no frame is available
+
+        img_resized = cv2.resize(frame, (480, 480))
+        cv2.circle(img_resized, (center_x, center_y), 1, (0, 0, 255), -1)  # Mark detection center
+
+        # YOLO Object Detection
+        results = model(img_resized, conf=0.30, imgsz=480, device=0)
+        object_detected= None
+
+        for result in results:
+            if hasattr(result, 'boxes'):
+                for box in result.boxes.cpu().numpy():
+                    v = box.xyxy[0].astype(int)
+                    cls = int(box.cls[0])
+                    conf = box.conf[0]
+
+                    if cls in class_names:
+                        x, y, w, h = v[0], v[1], v[2], v[3]
+
+                        # Ensure cropping within image boundaries
+                        if x < 0 or y < 0 or w > img_resized.shape[1] or h > img_resized.shape[0]:
+                            # print("⚠️ Cropping out of bounds, skipping detection.")
+                            continue
+
+                        cx, cy = (x + w) // 2, (y + h) // 2
+
+                        # Check if detected object is near the center
+                        if abs(cx - center_x) <= tolerance and abs(cy - center_y) <= tolerance:
+                            color = (0, 255, 0)
+                            label = f"{class_names[cls]} {conf:.2f}"
+                            cv2.rectangle(img_resized, (x, y), (w, h), color, 2)
+                            cv2.putText(img_resized, label, (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+                            # print(f"📌 Object detected at ({cx}, {cy})")
+                            object_detected = True
+                            last_detection_time = time.time()
+
+                            # Crop detected OCR region
+                            cropped_img = img_resized[y:h, x:w].copy()
+
+                            # Check if crop is empty
+                            if cropped_img is None or cropped_img.size == 0:
+                                # print(" Empty cropped image, skipping OCR.")
+                                continue
+
+                            # Call the process_ocr function to extract text from the cropped image
+                            cropped_img = cv2.cvtColor(cropped_img, cv2.IMREAD_GRAYSCALE)
+                            # denoised = cv2.bilateralFilter(cropped_img, d=7, sigmaColor=5, sigmaSpace=75)
+                            # gaussian = cv2.GaussianBlur(denoised, (5, 5), 10.0)
+                            # cropped_img = cv2.addWeighted(denoised, 1.6, gaussian, -0.6, 0)
+
+                            # kernel = np.ones((1, 1), np.uint8)
+                            # cropped_img = cv2.erode(cropped_img, kernel)
+                            # cropped_img = cv2.GaussianBlur(cropped_img, (5, 5), 0)
+                            # cropped_img = cv2.adaptiveThreshold(cropped_img, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                            #                                cv2.THRESH_BINARY, 11, 2)
+                            # if cropped_img is not None and cropped_img.size > 0:
+                            #     save_path = "D:/Huma_detection/image"
+                            #     os.makedirs(save_path, exist_ok=True)
+                            #
+                            #     timestamp = time.strftime("%Y%m%d_%H%M%S")
+                            #     filename = f"{save_path}/ocr_crop_{timestamp}.jpg"
+                            #
+                            #     cv2.imwrite(filename, cropped_img)
+                                # print(f"✅ Cropped image saved at: {filename}")
+
+                            detected_number = process_ocr(cropped_img)
+
+                            if detected_number is not None:
+                                print(f"🔍 Detected OCR Text: {detected_number}")
+                                write_to_plc(detected_number)
+                            else:
+                                print("⚠️ No valid 3-digit number detected, sending default value 0 to PLC.")
+                                write_to_plc(0)
+
+                            # Display the cropped OCR image
+                            cv2.imshow("Detected OCR", cropped_img)
+                            cv2.waitKey(1)
+        if not object_detected and (time.time() - last_detection_time) >15:
+            write_to_plc(0)
+            print("⚠️ No object detected, sending default value 0 to PLC.")
+        yield img_resized  # Yield frame for display
+
+# Display and process frames
+
+for frame in frame_generator():
+    cv2.imshow('RTSP Stream', frame)
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+video_stream.stop()
+cv2.destroyAllWindows()
